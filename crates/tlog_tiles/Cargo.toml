@@ -26,5 +26,10 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 
+[features]
+default = []
+# Use SHA-384 tree hashes (see the `sha384` feature of `tlog_core`).
+sha384 = ["tlog_core/sha384"]
+
 [dependencies]
 tlog_core.workspace = true

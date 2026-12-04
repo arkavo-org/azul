@@ -35,7 +35,7 @@ use serde::{
     Deserialize,
     de::{self, Visitor},
 };
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use std::fmt;
 use thiserror::Error;
 
@@ -66,12 +66,40 @@ pub enum TlogError {
 /// Index of a leaf in the Merkle tree (0-based).
 pub type LeafIndex = u64;
 
+/// The hash function used for record and interior node hashes.
+///
+/// By default this is SHA-256, as specified by RFC 6962 and
+/// [c2sp.org/tlog-tiles](https://c2sp.org/tlog-tiles). With the `sha384`
+/// feature enabled it is SHA-384 (for example, for logs that must use only
+/// CNSA 2.0 algorithms). The two settings produce incompatible trees, tiles,
+/// and checkpoints. Note that Cargo features are unified across a build, so
+/// enabling `sha384` anywhere in the dependency graph switches every user of
+/// this crate in that build.
+#[cfg(not(feature = "sha384"))]
+pub type TreeHasher = sha2::Sha256;
+
+/// The hash function used for record and interior node hashes (SHA-384,
+/// selected by the `sha384` feature).
+#[cfg(feature = "sha384")]
+pub type TreeHasher = sha2::Sha384;
+
 /// `HashSize` is the size of a Hash in bytes.
+#[cfg(not(feature = "sha384"))]
 pub const HASH_SIZE: usize = 32;
 
+/// `HashSize` is the size of a Hash in bytes.
+#[cfg(feature = "sha384")]
+pub const HASH_SIZE: usize = 48;
+
 /// A Hash is a hash identifying a log record or tree root.
-#[derive(Copy, Clone, Default, PartialEq)]
+#[derive(Copy, Clone, PartialEq)]
 pub struct Hash(pub [u8; HASH_SIZE]);
+
+impl Default for Hash {
+    fn default() -> Self {
+        Hash([0u8; HASH_SIZE])
+    }
+}
 
 /// A `Proof` is a verifiable Merkle Tree (subtree) inclusion or consistency
 /// proof.
@@ -101,7 +129,10 @@ impl<'de> Deserialize<'de> for Hash {
             type Value = Hash;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a base64 encoded string representing a 32-byte hash")
+                write!(
+                    formatter,
+                    "a base64 encoded string representing a {HASH_SIZE}-byte hash"
+                )
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Hash, E>
@@ -154,9 +185,9 @@ fn maxpow2(n: u64) -> (u64, u8) {
 /// Returns the content hash for the given record data.
 #[must_use]
 pub fn record_hash(data: &[u8]) -> Hash {
-    // SHA256(0x00 || data)
+    // H(0x00 || data), where H is `TreeHasher`
     // https://tools.ietf.org/html/rfc6962#section-2.1
-    let mut hasher = Sha256::new();
+    let mut hasher = TreeHasher::new();
     hasher.update([0x00]);
     hasher.update(data);
     let result = hasher.finalize();
@@ -166,9 +197,9 @@ pub fn record_hash(data: &[u8]) -> Hash {
 /// Returns the hash for an interior tree node with the given left and right hashes.
 #[must_use]
 pub fn node_hash(left: Hash, right: Hash) -> Hash {
-    // SHA256(0x01 || left || right)
+    // H(0x01 || left || right), where H is `TreeHasher`
     // https://tools.ietf.org/html/rfc6962#section-2.1
-    let mut hasher = Sha256::new();
+    let mut hasher = TreeHasher::new();
     hasher.update([0x01]);
     hasher.update(left.0);
     hasher.update(right.0);
@@ -341,9 +372,19 @@ pub trait HashReader {
 
 /// `EMPTY_HASH` is the hash of the empty tree, per RFC 6962, Section 2.1.
 /// It is the hash of the empty string.
+#[cfg(not(feature = "sha384"))]
 pub const EMPTY_HASH: Hash = Hash([
     0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
     0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+]);
+
+/// `EMPTY_HASH` is the hash of the empty tree, per RFC 6962, Section 2.1.
+/// It is the SHA-384 hash of the empty string (`sha384` feature).
+#[cfg(feature = "sha384")]
+pub const EMPTY_HASH: Hash = Hash([
+    0x38, 0xb0, 0x60, 0xa7, 0x51, 0xac, 0x96, 0x38, 0x4c, 0xd9, 0x32, 0x7e, 0xb1, 0xb1, 0xe3, 0x6a,
+    0x21, 0xfd, 0xb7, 0x11, 0x14, 0xbe, 0x07, 0x43, 0x4c, 0x0c, 0xc7, 0xbf, 0x63, 0xf6, 0xe1, 0xda,
+    0x27, 0x4e, 0xde, 0xbf, 0xe7, 0x6f, 0x65, 0xfb, 0xd5, 0x1a, 0xd2, 0xf1, 0x48, 0x98, 0xb9, 0x5b,
 ]);
 
 /// Computes the hash for the root of the tree with `n` records, using the [`HashReader`] to obtain
@@ -1430,7 +1471,54 @@ impl Subtree {
 
 #[cfg(test)]
 mod tests {
+    // Some helpers are only used by the SHA-256 reference-vector tests.
+    #![cfg_attr(feature = "sha384", allow(dead_code, unused_imports))]
     use super::*;
+    // SHA-256 is used here only to digest test outputs for comparison with
+    // reference vectors; it is independent of `TreeHasher`.
+    use sha2::Sha256;
+
+    #[cfg(feature = "sha384")]
+    fn hex_to_hash(hex: &str) -> Hash {
+        let mut out = [0u8; HASH_SIZE];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+        }
+        Hash(out)
+    }
+
+    #[test]
+    fn test_empty_hash_matches_tree_hasher() {
+        let digest: [u8; HASH_SIZE] = TreeHasher::digest([]).into();
+        assert_eq!(EMPTY_HASH, Hash(digest));
+    }
+
+    /// Known-answer test for the SHA-384 variant, computed independently
+    /// (Python `hashlib`) for the three-record tree ["a", "b", "c"].
+    #[cfg(feature = "sha384")]
+    #[test]
+    fn test_sha384_known_answer() {
+        let leaves: Vec<Hash> = [b"a", b"b", b"c"].iter().map(|d| record_hash(*d)).collect();
+        assert_eq!(
+            leaves[0],
+            hex_to_hash(
+                "f5077c4b6e328b21e2f21192776daf9660ceaeaf40a1796b58bd9500b36aff2cb5acd79d2789f891541818315233ff6c"
+            )
+        );
+        let n01 = node_hash(leaves[0], leaves[1]);
+        assert_eq!(
+            n01,
+            hex_to_hash(
+                "26e9d850dd820b5bdc2222dcc574968efd2ea2ccaab694b444c48f479d31c395d6a8da9dfe865ceda1e3a89ac3a64470"
+            )
+        );
+        assert_eq!(
+            node_hash(n01, leaves[2]),
+            hex_to_hash(
+                "f558be2464938cd3266e7a25cc876fd6697768c8a8d312fb7013d006ab98686937d89ad92547b429ad69264c11fc538b"
+            )
+        );
+    }
 
     /// In-memory `HashReader` backing every test in this module.
     ///
@@ -1817,6 +1905,8 @@ mod tests {
         output
     }
 
+    // The draft-ietf-plants-merkle-tree-certs vectors use SHA-256.
+    #[cfg(not(feature = "sha384"))]
     #[test]
     fn test_mtc_subtree_vectors() {
         const MAX: u64 = 130;

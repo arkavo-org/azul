@@ -1571,43 +1571,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "integration_tests"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "base64",
- "chrono",
- "const-oid",
- "crypto-common",
- "der",
- "ed25519-dalek",
- "flate2",
- "hex",
- "jsonschema",
- "ml-dsa",
- "p256",
- "pkcs8",
- "rand 0.10.1",
- "reqwest",
- "sct_validator",
- "serde",
- "serde_json",
- "serde_with",
- "sha2",
- "signed_note",
- "static_ct_api",
- "tlog_checkpoint",
- "tlog_core",
- "tlog_cosignature",
- "tlog_entry",
- "tlog_mirror",
- "tlog_tiles",
- "tlog_witness",
- "tokio",
- "x509-cert",
-]
-
-[[package]]
 name = "ipnet"
 version = "2.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2973,16 +2936,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
-name = "signal-hook-registry"
-version = "1.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
-dependencies = [
- "errno",
- "libc",
-]
-
-[[package]]
 name = "signature"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3434,9 +3387,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -4250,8 +4201,6 @@ checksum = "105ef4642d9cb137ef83d623d0e4bf08b8adf69e9918ca904a174adb6d3d038b"
 dependencies = [
  "const-oid",
  "der",
- "sha1",
- "signature",
  "spki",
  "tls_codec",
 ]

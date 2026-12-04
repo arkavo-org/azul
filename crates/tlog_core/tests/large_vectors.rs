@@ -13,6 +13,10 @@
 //! The JSON fixtures under `tests/vectors/` are copied from the `demo`
 //! directory of <https://github.com/ietf-plants-wg/merkle-tree-certs>,
 //! referenced by Appendix C.2.2 and C.2.3.
+//!
+//! The published vectors use SHA-256, so they are skipped when the `sha384`
+//! feature is enabled.
+#![cfg(not(feature = "sha384"))]
 
 use base64::prelude::*;
 use serde::Deserialize;

@@ -20,6 +20,11 @@ wasm-opt = false
 [lib]
 crate-type = ["rlib"]
 
+[features]
+default = []
+# Use SHA-384 tree hashes (see the `sha384` feature of `tlog_core`).
+sha384 = ["tlog_core/sha384"]
+
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true

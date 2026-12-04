@@ -27,6 +27,8 @@ pub use tile::*;
 
 #[cfg(test)]
 mod tests {
+    // Some helpers are only used by the SHA-256 reference-vector tests.
+    #![cfg_attr(feature = "sha384", allow(dead_code, unused_imports))]
     use base64::prelude::*;
     use serde::{Deserialize, Deserializer};
     use std::fs::File;
@@ -94,6 +96,8 @@ mod tests {
         serde_json::from_str(&body).expect("File contained invalid JSON")
     }
 
+    // Uses real (SHA-256) Certificate Transparency log responses.
+    #[cfg(not(feature = "sha384"))]
     #[test]
     fn test_certificate_transparency() -> Result<(), TlogError> {
         let root: CtTree = http_get("http://ct.googleapis.com/logs/argon2020/ct/v1/get-sth");

@@ -20,6 +20,12 @@ wasm-opt = false
 [lib]
 crate-type = ["rlib"]
 
+[features]
+default = []
+# Use SHA-384 instead of SHA-256 for record and node hashes (48-byte hashes).
+# Produces trees, tiles and checkpoints that are incompatible with SHA-256 logs.
+sha384 = []
+
 [dependencies]
 base64.workspace = true
 serde.workspace = true

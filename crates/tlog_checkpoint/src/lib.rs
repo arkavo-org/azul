@@ -624,6 +624,33 @@ mod tests {
     use super::*;
     use tlog_core::record_hash;
 
+    #[cfg(feature = "sha384")]
+    #[test]
+    fn test_parse_checkpoint_sha384() {
+        let c = CheckpointText::new(
+            "example.com/origin",
+            123,
+            record_hash(b"hello world"),
+            &["abc", "def"],
+        )
+        .unwrap();
+        let c2 = CheckpointText::from_bytes(&c.to_bytes()).unwrap();
+        assert_eq!(c, c2);
+        assert_eq!(
+            c.to_bytes(),
+            b"example.com/origin\n123\nzzrPmbYI5s0zIjmZ6HtgstaVGn/YJRWW7ezpuWtY3KN14AVTaeVtC7oLoRDRo2fC\nabc\ndef\n"
+        );
+        // A 32-byte (SHA-256) root hash must be rejected in SHA-384 mode.
+        assert!(
+            CheckpointText::from_bytes(
+                b"example.com/origin\n123\nTszzRgjTG6xce+z2AG31kAXYKBgQVtCSCE40HmuwBb0=\n"
+            )
+            .is_err()
+        );
+    }
+
+    // The expected root hashes below are SHA-256 values.
+    #[cfg(not(feature = "sha384"))]
     #[test]
     fn test_parse_checkpoint() {
         let c = CheckpointText::new(

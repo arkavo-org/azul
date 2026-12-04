@@ -8,7 +8,6 @@ resolver = "2"
 members = [
     "crates/ct_worker",
     "crates/generic_log_worker",
-    "crates/integration_tests",
     "crates/length_prefixed",
     "crates/sct_validator",
     "crates/signed_note",
@@ -32,11 +31,9 @@ exclude = [
     "crates/bootstrap_mtc_api",
     "crates/bootstrap_mtc_worker",
     "crates/bootstrap_mtc_worker/config",
+    "crates/integration_tests",
 ]
-# Exclude two kinds of crates from the default `cargo <cmd>` run:
-#   * `integration_tests`: requires a live wrangler dev instance and will
-#     hang if run without one. Invoke explicitly with, e.g.
-#     `cargo test -p integration_tests --test static_ct_api`.
+# Exclude `fuzz` from the default `cargo <cmd>` run:
 #   * `fuzz`: cargo-fuzz targets that depend on `libfuzzer-sys` and a
 #     nightly toolchain / sanitizer runtime. Invoke explicitly with
 #     `cargo fuzz run <target>`.
@@ -168,7 +165,6 @@ worker_build_config = { path = "crates/worker_build_config" }
 x509-cert = "0.3.0"
 
 x509_util = { path = "crates/x509_util" }
-sct_validator = { path = "crates/sct_validator" }
 
 # sct_validator dependencies
 rsa = { version = "0.10.0-rc.18", default-features = false, features = ["sha2", "encoding"] }
