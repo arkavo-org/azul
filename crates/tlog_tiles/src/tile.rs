@@ -600,6 +600,10 @@ impl HashReader for TileHashReader<'_> {
             }
         }
 
+        // The tiles planned so far are authenticated by the tree hash. Subtree
+        // roots can share a tile, so there may be fewer tiles than roots.
+        let num_stx_tiles = tiles.len();
+
         // Plan to fetch tiles containing the indexes, along with any parent
         // tiles needed for authentication. For most calls, the parents are
         // being fetched anyway.
@@ -668,7 +672,7 @@ impl HashReader for TileHashReader<'_> {
         }
 
         // Authenticate full tiles against their parents.
-        for i in stx.len()..tiles.len() {
+        for i in num_stx_tiles..tiles.len() {
             let tile = tiles[i];
             let p = tile.parent(1, self.tree_size).unwrap();
             let Some(j) = tile_order.get(&p) else {
@@ -1067,6 +1071,41 @@ mod tests {
                         assert_eq!(evaluated, m_hash);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_read_hashes_rejects_altered_tiles() {
+        const TEST_H: u8 = 2;
+
+        let mut storage = TestHashStorage::new();
+        let mut tiles = HashMap::<Tile, Vec<u8>>::new();
+        for i in 0..70 {
+            let hashes = stored_hashes(i, &i.to_be_bytes(), &storage).unwrap();
+            storage.extend(hashes);
+            for tile in Tile::new_tiles(TEST_H, i, i + 1) {
+                tiles.insert(tile, tile.read_data(&storage).unwrap());
+            }
+            let th = tree_hash(i + 1, &storage).unwrap();
+
+            for j in 0..=i {
+                let index = stored_hash_index(0, j);
+                let tile = Tile::from_index(TEST_H, index).parent(0, i + 1).unwrap();
+                let mut m = tiles.clone();
+                let offset = usize::try_from(j % (1 << TEST_H)).unwrap() * HASH_SIZE;
+                m.get_mut(&tile).unwrap()[offset] ^= 1;
+                let altered = TestTilesStorage {
+                    m,
+                    unsaved: Cell::new(0),
+                };
+                assert!(
+                    TileHashReader::new(i + 1, th, &altered)
+                        .read_hashes(&[index])
+                        .is_err(),
+                    "accepted an altered hash for leaf {j} of {}",
+                    i + 1
+                );
             }
         }
     }
