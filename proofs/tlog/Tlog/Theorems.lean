@@ -5,11 +5,14 @@ import Tlog.Proofs.Main
 import Tlog.Proofs.Rfc
 import Tlog.Proofs.Nodes
 import Tlog.Proofs.Split
+import Tlog.Proofs.U64
 
 /-!
 # Headline theorems
 
-Statements only at checkpoint 1; every proof is `sorry`.
+Each proof here is one line or a short assembly; the work is in
+`Tlog/Proofs/` and `Tlog/Lemmas/`. `Axioms.lean` checks that every theorem
+uses only `propext`, `Classical.choice` and `Quot.sound`.
 
 Conventions:
 * `H : HashInput α → α` is `HASH` with RFC 9162 domain separation, and
@@ -255,11 +258,11 @@ with the `Nat` model. -/
 
 theorem rustSubtreeNew_eq (lo hi : BitVec 64) :
     rustSubtreeNew lo hi = (subtreeNew lo.toNat hi.toNat).isSome := by
-  sorry
+  exact rustSubtreeNew_eq' lo hi
 
 theorem rustSplitInterval_eq (lo hi : BitVec 64) :
     (rustSplitInterval lo hi).map subtreePairToNat = splitInterval lo.toNat hi.toNat := by
-  sorry
+  exact rustSplitInterval_eq' lo hi
 
 /-! ## Theorem 10 (stretch): collision extraction
 
