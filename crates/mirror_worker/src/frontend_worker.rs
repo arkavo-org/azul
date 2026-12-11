@@ -3,9 +3,11 @@
 
 //! HTTP entry point and protocol handlers.
 
+use std::collections::BTreeMap;
+
 use crate::{
     CONFIG,
-    cosigner_registry_do::{log_verifiers, merged_registry_logs, registry_record},
+    cosigner_registry_do::{RegistryLog, log_verifiers, merged_registry_logs, registry_record},
     load_mirror_signers, load_witness_signers,
     mirror_state_do::{PendingCheckpoint, UpdatePendingRequest, UpdatePendingResponse, state_stub},
 };
@@ -24,7 +26,7 @@ use generic_log_worker::{
 };
 use serde::Serialize;
 use serde_with::{base64::Base64 as Base64As, serde_as};
-use signed_note::VerifierList;
+use signed_note::{Note, NoteSignature, VerifierList};
 use tlog_witness::{
     CONTENT_TYPE_TLOG_SIZE, MAX_REQUEST_BODY_SIZE, TrustedSignatureError,
     serialize_sign_subtree_response, validate_add_checkpoint_request, validate_sign_subtree_proof,
@@ -179,6 +181,7 @@ struct MetadataResponse<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     mirror: Option<IdentityMetadata<'a>>,
     logs: Vec<LogMetadata>,
+    issuers: Vec<IssuerMetadata>,
 }
 
 #[serde_as]
@@ -208,6 +211,14 @@ struct LogMetadata {
     checkpoint_signers: Vec<CheckpointSignerMetadata>,
 }
 
+#[derive(Serialize)]
+struct IssuerMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    origins: Vec<String>,
+    checkpoint_signers: [CheckpointSignerMetadata; 1],
+}
+
 #[serde_as]
 #[derive(Serialize)]
 struct CheckpointSignerMetadata {
@@ -217,7 +228,7 @@ struct CheckpointSignerMetadata {
     public_key: Vec<u8>,
 }
 
-fn metadata_logs(dynamic: Option<crate::cosigner_registry_do::RegistryRecord>) -> Vec<LogMetadata> {
+fn metadata_logs() -> Vec<LogMetadata> {
     let mut logs = CONFIG
         .logs
         .iter()
@@ -235,21 +246,33 @@ fn metadata_logs(dynamic: Option<crate::cosigner_registry_do::RegistryRecord>) -
                 .collect(),
         })
         .collect::<Vec<_>>();
-    logs.extend(
-        merged_registry_logs(dynamic)
-            .into_iter()
-            .map(|log| LogMetadata {
+    logs.sort_by(|a, b| a.origin.cmp(&b.origin));
+    logs
+}
+
+fn metadata_issuers(logs: Vec<RegistryLog>) -> Vec<IssuerMetadata> {
+    let mut issuers = BTreeMap::new();
+    for log in logs {
+        let issuer = issuers
+            .entry(log.signer_name.clone())
+            .or_insert_with(|| IssuerMetadata {
                 description: log.description,
-                origin: log.origin,
-                checkpoint_signers: vec![CheckpointSignerMetadata {
+                origins: Vec::new(),
+                checkpoint_signers: [CheckpointSignerMetadata {
                     name: log.signer_name,
                     algorithm: "subtree/v1",
                     public_key: log.public_key,
                 }],
-            }),
-    );
-    logs.sort_by(|a, b| a.origin.cmp(&b.origin));
-    logs
+            });
+        issuer.origins.push(log.origin);
+    }
+    issuers
+        .into_values()
+        .map(|mut issuer| {
+            issuer.origins.sort();
+            issuer
+        })
+        .collect()
 }
 
 #[worker::send]
@@ -314,7 +337,8 @@ async fn metadata(State(env): State<Env>) -> ApiResult<impl IntoResponse> {
             submission_prefix: &CONFIG.submission_prefix,
             witness,
             mirror,
-            logs: metadata_logs(dynamic_logs),
+            logs: metadata_logs(),
+            issuers: metadata_issuers(merged_registry_logs(dynamic_logs)),
         }),
     ))
 }
@@ -333,7 +357,14 @@ async fn add_checkpoint(
     let Some(verifiers) = log_verifiers(&env, origin).await? else {
         return Err(AppError::UnknownLogOrigin);
     };
-    verify_source_checkpoint(&checkpoint, &verifiers, "add-checkpoint")?;
+    let verified = verify_source_checkpoint(&checkpoint, &verifiers, "add-checkpoint")?;
+    // The note is stored as pending and later published with our witness or
+    // mirror cosignature appended. Any other submitted line, such as a forged
+    // one claiming our own identity, would be published with it and make the
+    // checkpoint fail verification for clients that trust that key.
+    let checkpoint = Note::new(checkpoint.text(), &verified).map_err(|error| {
+        AppError::InternalServerError(format!("rebuild verified checkpoint: {error:?}"))
+    })?;
 
     let update = UpdatePendingRequest {
         old_size,
@@ -355,10 +386,10 @@ async fn add_checkpoint(
 }
 
 fn verify_source_checkpoint(
-    checkpoint: &signed_note::Note,
+    checkpoint: &Note,
     verifiers: &VerifierList,
     handler: &str,
-) -> ApiResult<()> {
+) -> ApiResult<Vec<NoteSignature>> {
     verify_trusted_checkpoint_signature(checkpoint, verifiers).map_err(|error| match error {
         TrustedSignatureError::NoValidSignature(error) => {
             log::info!("{handler}: rejecting note: {error:?}");
@@ -410,7 +441,7 @@ async fn sign_subtree(State(env): State<Env>, body: Bytes) -> ApiResult<axum::re
     for (signer, verifier) in signers {
         let verifiers = VerifierList::new(vec![verifier]);
         match verify_trusted_checkpoint_signature(validated.checkpoint(), &verifiers) {
-            Ok(()) => {
+            Ok(_) => {
                 selected = Some(signer);
                 break;
             }
@@ -507,8 +538,49 @@ fn tlog_size_conflict(size: u64) -> axum::response::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::add_accept_encoding;
+    use super::{RegistryLog, add_accept_encoding, metadata_issuers};
     use axum::http::header::ACCEPT_ENCODING;
+
+    fn issuer_log(signer_name: &str, number: u8) -> RegistryLog {
+        RegistryLog {
+            description: Some("Test CA".to_owned()),
+            origin: format!("{signer_name}.0.{number}"),
+            signer_name: signer_name.to_owned(),
+            public_key: vec![1, 2, 3],
+            realm: None,
+        }
+    }
+
+    #[test]
+    fn metadata_groups_by_issuer_even_when_descriptions_match() {
+        let first = "oid/1.3.6.1.4.1.32473.1";
+        let second = "oid/1.3.6.1.4.1.32473.2";
+        let issuers = metadata_issuers(vec![
+            issuer_log(first, 4),
+            issuer_log(second, 2),
+            issuer_log(first, 3),
+        ]);
+        assert_eq!(issuers.len(), 2);
+        assert_eq!(issuers[0].description.as_deref(), Some("Test CA"));
+        assert_eq!(issuers[0].checkpoint_signers[0].name, first);
+        assert_eq!(issuers[0].checkpoint_signers[0].public_key, [1, 2, 3]);
+        assert_eq!(
+            issuers[0].origins,
+            [format!("{first}.0.3"), format!("{first}.0.4")]
+        );
+        assert_eq!(issuers[1].checkpoint_signers[0].name, second);
+        assert_eq!(issuers[1].origins, [format!("{second}.0.2")]);
+    }
+
+    #[test]
+    fn metadata_lists_only_present_origins() {
+        let signer = "oid/1.3.6.1.4.1.32473.1";
+        let issuers = metadata_issuers(vec![issuer_log(signer, 1), issuer_log(signer, 3)]);
+        assert_eq!(
+            issuers[0].origins,
+            [format!("{signer}.0.1"), format!("{signer}.0.3")]
+        );
+    }
 
     #[tokio::test]
     async fn combined_mode_advertises_gzip() {
