@@ -4,6 +4,7 @@ import Tlog.U64
 import Tlog.Proofs.Main
 import Tlog.Proofs.Rfc
 import Tlog.Proofs.Nodes
+import Tlog.Proofs.Split
 
 /-!
 # Headline theorems
@@ -47,7 +48,7 @@ theorem selectSubtrees_spec (lo hi : Nat) (h : lo ≤ hi) (left right : Subtree)
     left.hi - left.lo ≤ bitCeil (hi - lo) ∧ right.hi - right.lo ≤ bitCeil (hi - lo) ∧
     -- if end - start ≥ 2, both are non-empty
     (2 ≤ hi - lo → left.lo < left.hi ∧ right.lo < right.hi) := by
-  sorry
+  exact selectSubtrees_spec' lo hi h left right hs
 
 /-! ## Theorem 3: inclusion completeness (PLANTS-09 §4.3, §4.3.2)
 
