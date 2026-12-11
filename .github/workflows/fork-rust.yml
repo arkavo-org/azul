@@ -3,15 +3,25 @@ name: Fork Rust checks
 # Fork-only workflow for arkavo-org/azul. Upstream's rust.yml runs only for
 # `main`, but consumers (certificate-authority, activity) pin revisions from
 # `sha384`, some of them built with the `sha384` feature. This runs the
-# AGENTS.md pre-push checks on `sha384` under both hash configurations. It is a
-# separate file so that syncing rust.yml from cloudflare/azul never conflicts.
+# AGENTS.md pre-push checks on `sha384` under both hash configurations, and
+# runs the cargo-fuzz targets weekly. It is a separate file so that syncing
+# rust.yml from cloudflare/azul never conflicts.
 
 on:
   push:
     branches: ["sha384"]
   pull_request:
     branches: ["sha384"]
+  schedule:
+    # Weekly fuzzing (Monday 06:17 UTC). Scheduled runs use the default
+    # branch, sha384.
+    - cron: "17 6 * * 1"
   workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: "Seconds to run each fuzz target for"
+        type: number
+        default: 600
 
 permissions:
   contents: read
@@ -57,3 +67,40 @@ jobs:
         run: cargo clippy --all-targets ${{ matrix.scope }} -- -Dwarnings -Dclippy::pedantic
       - name: Tests
         run: cargo test ${{ matrix.scope }}
+
+  # Upstream runs these targets only when someone dispatches rust.yml by hand.
+  # The corpus is cached between runs so coverage accumulates week to week.
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_parse_tile_path, fuzz_parse_checkpoint]
+    env:
+      FUZZ_SECONDS: ${{ inputs.fuzz_seconds || 600 }}
+      # The workspace release profile sets lto = true, which makes rust-lld
+      # fail to link sanitizer-coverage symbols (rust-fuzz/cargo-fuzz#384).
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install nightly --profile minimal
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Restore corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        run: cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECONDS"
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
