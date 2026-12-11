@@ -2,6 +2,7 @@ import Tlog.Classic
 import Tlog.Structure
 import Tlog.U64
 import Tlog.Proofs.Main
+import Tlog.Proofs.Rfc
 
 /-!
 # Headline theorems
@@ -204,19 +205,21 @@ theorem verifyConsistencyProof_sound [DecidableEq α] (H : HashInput α → α) 
 theorem rfcVerifyInclusion_eq [DecidableEq α] (H : HashInput α → α) (p : List α)
     (n : Nat) (root : α) (i : Nat) (h : α) :
     rfcVerifyInclusion H i n h p root = verifyInclusionProof H p n root i h := by
-  sorry
+  exact rfcVerifyInclusion_eq' H p n root i h
 
 /-- RFC 9162 §2.1.4.2 is the -09 wrapper on its domain `0 < first < second`. -/
 theorem rfcVerifyConsistency_eq [DecidableEq α] (H : HashInput α → α) (e : α)
     (p : List α) (m n : Nat) (mh root : α) (h0 : 0 < m) (hmn : m < n) :
     rfcVerifyConsistency H m n mh root p = verifyConsistencyProof H e p n root m mh := by
-  sorry
+  exact rfcVerifyConsistency_eq' H e p m n mh root h0 hmn
 
 /-- -09 §4.4.1: `SUBTREE_PROOF(0, end, D_n) = PROOF(end, D_n)`. -/
 theorem rfcProof_eq (H : HashInput α → α) (e : α) (m : Nat) (D : List ByteArray)
     (h0 : 0 < m) (hm : m ≤ D.length) :
     rfcProof H e m D = subtreeProof H e 0 m D := by
-  sorry
+  unfold rfcProof subtreeProof
+  rw [ite_eq_right (by omega)]
+  exact rfcSubproof_eq H e D.length D m true rfl h0 hm
 
 /-- -09 §4.4.1: `SUBTREE_PROOF(start, start + 1, D_n) = PATH(start, D_n)`. -/
 theorem path_eq_subtreeProof (H : HashInput α → α) (e : α) (i : Nat) (D : List ByteArray)
