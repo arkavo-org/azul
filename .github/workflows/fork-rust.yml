@@ -1,0 +1,59 @@
+name: Fork Rust checks
+
+# Fork-only workflow for arkavo-org/azul. Upstream's rust.yml runs only for
+# `main`, but consumers (certificate-authority, activity) pin revisions from
+# `sha384`, some of them built with the `sha384` feature. This runs the
+# AGENTS.md pre-push checks on `sha384` under both hash configurations. It is a
+# separate file so that syncing rust.yml from cloudflare/azul never conflicts.
+
+on:
+  push:
+    branches: ["sha384"]
+  pull_request:
+    branches: ["sha384"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Rust checks (${{ matrix.hash }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hash: sha256
+            scope: "--workspace"
+          - hash: sha384
+            # Only the crates that consumers build with `sha384`. The feature
+            # is not workspace-wide: tlog_tiles_wasm assumes 32-byte hashes.
+            scope: "-p tlog_core -p tlog_tiles -p tlog_checkpoint --features tlog_core/sha384,tlog_tiles/sha384,tlog_checkpoint/sha384"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: fork-rust-${{ matrix.hash }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain*') }}
+          restore-keys: fork-rust-${{ matrix.hash }}-${{ runner.os }}-
+      - name: Formatting
+        if: matrix.hash == 'sha256'
+        run: cargo fmt --all --check
+      - name: Clippy (pedantic)
+        run: cargo clippy --all-targets ${{ matrix.scope }} -- -Dwarnings -Dclippy::pedantic
+      - name: Tests
+        run: cargo test ${{ matrix.scope }}
