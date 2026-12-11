@@ -14,3 +14,8 @@ package tlog where
 
 @[default_target]
 lean_lib Tlog where
+
+/-- Brute-force checks of every theorem statement on small inputs, with the
+injective free-algebra hash. Not part of the proofs. Run `lake exe tlog-check`. -/
+lean_exe «tlog-check» where
+  root := `TlogCheck.Main
