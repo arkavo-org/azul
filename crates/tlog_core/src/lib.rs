@@ -1494,7 +1494,7 @@ mod tests {
     }
 
     /// Known-answer test for the SHA-384 variant, computed independently
-    /// (Python `hashlib`) for the three-record tree ["a", "b", "c"].
+    /// (Python `hashlib`) for the three-record tree `["a", "b", "c"]`.
     #[cfg(feature = "sha384")]
     #[test]
     fn test_sha384_known_answer() {
