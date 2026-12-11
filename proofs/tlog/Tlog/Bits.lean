@@ -1,3 +1,5 @@
+import Tlog.Lemmas.Pow2
+
 /-!
 # Integer notation (PLANTS-09 §2, RFC 9162 §2.1.1)
 
@@ -52,12 +54,29 @@ theorem largestPow2Lt_lt {n : Nat} (h : 1 < n) : largestPow2Lt n < n := by
 theorem bitCeil_spec (n : Nat) :
     IsPow2 (bitCeil n) ∧ n ≤ bitCeil n ∧
       ∀ p, IsPow2 p → n ≤ p → bitCeil n ≤ p := by
-  sorry
+  unfold bitCeil
+  split
+  · refine ⟨⟨0, rfl⟩, by simpa using ‹n ≤ 1›, ?_⟩
+    rintro p ⟨j, rfl⟩ _
+    exact Nat.two_pow_pos j
+  · have hn : n - 1 ≠ 0 := by omega
+    have h1 := Nat.lt_log2_self (n := n - 1)
+    have h2 := Nat.log2_self_le hn
+    refine ⟨⟨_, rfl⟩, by omega, ?_⟩
+    rintro p ⟨j, rfl⟩ hp
+    apply two_pow_le_two_pow_iff.2
+    have := two_pow_lt_two_pow_iff.1 (show 2 ^ (n - 1).log2 < 2 ^ j by omega)
+    omega
 
 /-- `largestPow2Lt n` is the power of two `k` with `k < n ≤ 2k` (unique). -/
 theorem largestPow2Lt_spec (n : Nat) (h : 1 < n) :
     IsPow2 (largestPow2Lt n) ∧ largestPow2Lt n < n ∧ n ≤ 2 * largestPow2Lt n := by
-  sorry
+  unfold largestPow2Lt
+  have hn : n - 1 ≠ 0 := by omega
+  have h1 := Nat.lt_log2_self (n := n - 1)
+  have h2 := Nat.log2_self_le hn
+  rw [two_pow_succ'] at h1
+  exact ⟨⟨_, rfl⟩, by omega, by omega⟩
 
 /-! ## Helpers for §4.5.1 -/
 
@@ -77,16 +96,49 @@ def highestZeroBelow (x j : Nat) : Option Nat :=
 
 theorem msbIndex_spec (x : Nat) (hx : x ≠ 0) :
     x.testBit (msbIndex x) = true ∧ ∀ j, msbIndex x < j → x.testBit j = false := by
-  sorry
+  refine ⟨Nat.testBit_log2 hx, fun j hj => Nat.testBit_lt_two_pow ?_⟩
+  have := Nat.lt_log2_self (n := x)
+  have := (two_pow_le_two_pow_iff (a := x.log2 + 1) (b := j)).2 (by unfold msbIndex at hj; omega)
+  omega
 
 theorem clearLowBits_spec (x j i : Nat) :
     (clearLowBits x j).testBit i = (decide (j ≤ i) && x.testBit i) := by
-  sorry
+  unfold clearLowBits
+  rw [Nat.testBit_mul_two_pow, Nat.testBit_div_two_pow]
+  by_cases h : j ≤ i
+  · simp [h, Nat.sub_add_cancel h]
+  · simp [h]
 
 theorem highestZeroBelow_spec (x j : Nat) :
     (∀ b, highestZeroBelow x j = some b →
         b < j ∧ x.testBit b = false ∧ ∀ c, b < c → c < j → x.testBit c = true) ∧
     (highestZeroBelow x j = none → ∀ c, c < j → x.testBit c = true) := by
-  sorry
+  induction j with
+  | zero => simp [highestZeroBelow]
+  | succ j ih =>
+    have hsucc : highestZeroBelow x (j + 1) =
+        if x.testBit j then highestZeroBelow x j else some j := by
+      unfold highestZeroBelow
+      rw [List.range_succ, List.reverse_append]
+      simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append,
+        List.find?_cons]
+      cases x.testBit j <;> simp
+    rw [hsucc]
+    obtain ⟨ih1, ih2⟩ := ih
+    cases hj : x.testBit j
+    · simp only [Bool.false_eq_true, ↓reduceIte, Option.some.injEq, reduceCtorEq,
+        false_implies, and_true]
+      rintro b rfl
+      exact ⟨by omega, hj, fun c h1 h2 => by omega⟩
+    · simp only [↓reduceIte]
+      refine ⟨fun b hb => ?_, fun hn c hc => ?_⟩
+      · obtain ⟨h1, h2, h3⟩ := ih1 b hb
+        refine ⟨by omega, h2, fun c hc1 hc2 => ?_⟩
+        by_cases hcj : c = j
+        · subst hcj; exact hj
+        · exact h3 c hc1 (by omega)
+      · by_cases hcj : c = j
+        · subst hcj; exact hj
+        · exact ih2 hn c (by omega)
 
 end Tlog
