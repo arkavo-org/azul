@@ -134,6 +134,10 @@ p384 = { version = "0.14.0", features = ["ecdsa"] }
 p521 = { version = "0.14.0", features = ["ecdsa"] }
 parking_lot = "0.12"
 prometheus = "0.14"
+# Property-based differential test of tlog_core against the Lean model's
+# executable oracle (crates/tlog_core/tests/lean_oracle.rs). Dev-only; no default
+# features, since the test needs neither fork nor timeout support.
+proptest = { version = "1.6", default-features = false, features = ["std"] }
 rand = "0.10"
 rand_core = "0.10"
 sentry-core = { version = "0.48", default-features = false, features = ["client"] }
