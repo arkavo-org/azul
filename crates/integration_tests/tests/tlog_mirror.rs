@@ -705,6 +705,7 @@ struct MetadataResponse {
     mirror: Option<IdentityMetadata>,
     submission_prefix: String,
     logs: Vec<LogMetadata>,
+    issuers: Vec<IssuerMetadata>,
 }
 
 #[serde_as]
@@ -729,6 +730,13 @@ struct PublicKeyMetadata {
 struct LogMetadata {
     description: Option<String>,
     origin: String,
+    checkpoint_signers: Vec<CheckpointSignerMetadata>,
+}
+
+#[derive(Deserialize, Debug)]
+struct IssuerMetadata {
+    description: Option<String>,
+    origins: Vec<String>,
     checkpoint_signers: Vec<CheckpointSignerMetadata>,
 }
 
@@ -832,14 +840,17 @@ async fn tlog_mirror_end_to_end() {
     assert_eq!(ed_log_meta.checkpoint_signers[0].name, OTHER_LOG_ORIGIN);
     assert_eq!(ed_log_meta.checkpoint_signers[0].algorithm, "ed25519");
 
-    let dynamic_meta = meta
-        .logs
-        .iter()
-        .find(|log| log.origin == DYNAMIC_LOG_ORIGIN)
-        .unwrap_or_else(|| panic!("metadata does not list {DYNAMIC_LOG_ORIGIN}"));
+    assert!(meta.logs.iter().all(|log| log.origin != DYNAMIC_LOG_ORIGIN));
+    let [dynamic_meta] = meta.issuers.as_slice() else {
+        panic!("expected one issuer, got {:?}", meta.issuers);
+    };
     assert_eq!(
         dynamic_meta.description.as_deref(),
         Some("Integration fixture")
+    );
+    assert_eq!(
+        dynamic_meta.origins,
+        [1, 2, 3, 4].map(|number| format!("{DYNAMIC_LOG_KEY_NAME}.0.{number}"))
     );
     assert_eq!(dynamic_meta.checkpoint_signers.len(), 1);
     assert_eq!(
@@ -900,11 +911,10 @@ async fn tlog_mirror_end_to_end() {
     registry_fixture.set_mode(RegistryFixtureMode::HttpFailure);
     trigger_scheduled_sync().await;
     assert!(
-        fetch_metadata()
-            .await
-            .logs
+        fetch_metadata().await.issuers.iter().any(|issuer| issuer
+            .origins
             .iter()
-            .any(|log| log.origin == DYNAMIC_LOG_ORIGIN),
+            .any(|origin| origin == DYNAMIC_LOG_ORIGIN)),
         "failed sync must retain the last-known-good dynamic origin",
     );
     let same_size_note =
@@ -923,12 +933,8 @@ async fn tlog_mirror_end_to_end() {
     registry_fixture.set_mode(RegistryFixtureMode::EmptyV2);
     trigger_scheduled_sync().await;
     assert!(
-        fetch_metadata()
-            .await
-            .logs
-            .iter()
-            .all(|log| log.origin != DYNAMIC_LOG_ORIGIN),
-        "empty v2 registry must remove the dynamic origin",
+        fetch_metadata().await.issuers.is_empty(),
+        "empty v2 registry must remove the dynamic issuer",
     );
     let r = post_add_checkpoint(&same_size_body).await;
     assert_eq!(
@@ -1291,6 +1297,45 @@ async fn tlog_mirror_end_to_end() {
         let signatures = parse_add_checkpoint_response(&r.body).expect("parse replay response");
         assert_eq!(signatures.len(), mirror.public_keys.len());
         verify_mirror_signature(&checkpoint_600, &signatures, &meta);
+    }
+
+    // A same-size add-checkpoint with a forged mirror line ahead of the log
+    // signature replaces the pending note. A replayed upload then republishes
+    // the pending note with the mirror cosignature, so the forged line must
+    // not survive into the served checkpoint.
+    {
+        let served = Note::from_bytes(&require_local_r2_object(LOG_ORIGIN, "checkpoint").await)
+            .expect("served checkpoint note");
+        let mut sigs: Vec<NoteSignature> = served
+            .signatures()
+            .iter()
+            .filter(|sig| sig.name().as_str() == mirror.name)
+            .map(|sig| NoteSignature::new(sig.name().clone(), sig.id(), vec![0u8; 64]))
+            .collect();
+        assert_eq!(sigs.len(), mirror.public_keys.len());
+        sigs.extend(checkpoint_600.signatures().iter().cloned());
+        let tampered = Note::new(checkpoint_600.text(), &sigs).unwrap();
+        let body = serialize_add_checkpoint_request(600, &[], &tampered).unwrap();
+        let r = post_add_checkpoint(&body).await;
+        assert_eq!(
+            r.status,
+            200,
+            "forged mirror line: body={:?}",
+            String::from_utf8_lossy(&r.body),
+        );
+
+        let body = build_add_entries_body(LOG_ORIGIN, &log, 344, 600, Vec::new(), None, false);
+        let r = post_add_entries(&body).await;
+        assert_eq!(
+            r.status,
+            200,
+            "replay after forged mirror line: body={:?}",
+            String::from_utf8_lossy(&r.body),
+        );
+        let served = Note::from_bytes(&require_local_r2_object(LOG_ORIGIN, "checkpoint").await)
+            .expect("served checkpoint note");
+        assert_eq!(served.text(), checkpoint_600.text());
+        verify_mirror_signature(&served, served.signatures(), &meta);
     }
 
     // --- Grow log, advance pending 600 -> 1000 ---
