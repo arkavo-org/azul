@@ -3,22 +3,35 @@ name: Fork Rust checks
 # Fork-only workflow for arkavo-org/azul. Upstream's rust.yml runs only for
 # `main`, but consumers (certificate-authority, activity) pin revisions from
 # `sha384`, some of them built with the `sha384` feature. This runs the
-# AGENTS.md pre-push checks on `sha384` under both hash configurations. It is a
-# separate file so that syncing rust.yml from cloudflare/azul never conflicts.
+# AGENTS.md pre-push checks on `sha384` under both hash configurations, and
+# runs the cargo-fuzz targets twice a week. It is a separate file so that syncing
+# rust.yml from cloudflare/azul never conflicts.
 
 on:
   push:
     branches: ["sha384"]
   pull_request:
     branches: ["sha384"]
+  schedule:
+    # Fuzzing on Mondays and Thursdays at 06:17 UTC, on the default branch
+    # (sha384). Twice a week keeps the corpus cache inside GitHub's 7-day
+    # eviction window even when a scheduled run starts late or is skipped.
+    - cron: "17 6 * * 1,4"
   workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: "Seconds to run each fuzz target for"
+        type: number
+        default: 300
 
 permissions:
   contents: read
 
+# Group by event so a push to sha384 and a scheduled or manual run on sha384
+# never cancel each other. Only superseded pull request runs are cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,6 +53,8 @@ jobs:
             scope: "-p tlog_core -p tlog_tiles -p tlog_checkpoint --features tlog_core/sha384,tlog_tiles/sha384,tlog_checkpoint/sha384"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable && rustup default stable
       - name: Cache cargo registry and target
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -57,3 +72,73 @@ jobs:
         run: cargo clippy --all-targets ${{ matrix.scope }} -- -Dwarnings -Dclippy::pedantic
       - name: Tests
         run: cargo test ${{ matrix.scope }}
+
+  # Upstream runs these targets only when someone dispatches rust.yml by hand.
+  # The corpus is cached between runs so coverage accumulates over time.
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_parse_tile_path, fuzz_parse_checkpoint]
+    env:
+      FUZZ_SECONDS: ${{ inputs.fuzz_seconds || 300 }}
+      # The workspace release profile sets lto = true, which makes rust-lld
+      # fail to link sanitizer-coverage symbols (rust-fuzz/cargo-fuzz#384).
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restore first, so the cache is read as early in the job as possible.
+      # The attempt number in the key lets a re-run save its own corpus.
+      - name: Restore corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - run: rustup toolchain install nightly --profile minimal
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # -timeout=30: these are parsers, so any input that takes 30 s is a hang.
+      # libFuzzer's default of 1200 s could outlast the job timeout.
+      - name: Fuzz
+        id: fuzz
+        run: cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="$FUZZ_SECONDS" -timeout=30
+      - name: Upload crash inputs
+        if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: warn
+
+  # A failed scheduled run only emails whoever last edited this file, so
+  # record it in one open tracking issue instead.
+  report-scheduled-failure:
+    name: Report scheduled failure
+    needs: [checks, fuzz]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: "Scheduled fork CI run failed"
+    steps:
+      - name: Open or update the tracking issue
+        run: |
+          body="Scheduled run failed: $RUN_URL. Fuzz crash inputs, if any, are attached to the run as fuzz-artifacts-<target>."
+          number=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
