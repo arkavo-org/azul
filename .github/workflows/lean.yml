@@ -10,11 +10,10 @@ on:
       - "proofs/**"
       - "crates/tlog_core/**"
       - ".github/workflows/lean.yml"
+  # No path filter on pull requests: this job is a required check on sha384,
+  # and a path-filtered required check never reports on PRs outside those
+  # paths, which leaves them unmergeable. The job takes about 1.5 minutes.
   pull_request:
-    paths:
-      - "proofs/**"
-      - "crates/tlog_core/**"
-      - ".github/workflows/lean.yml"
 
 permissions:
   contents: read
