@@ -19,3 +19,13 @@ lean_lib Tlog where
 injective free-algebra hash. Not part of the proofs. Run `lake exe tlog-check`. -/
 lean_exe «tlog-check» where
   root := `TlogCheck.Main
+
+/-- The executable oracle for the differential test: the model's definitions,
+instantiated with SHA-256 or SHA-384. Run `lake exe tlog-oracle --hash sha256`. -/
+lean_exe «tlog-oracle» where
+  root := `TlogOracle.Main
+
+/-- The modules `tlog-oracle` imports. Lake builds only an executable's root
+module, so the rest need a library. Not a default target. -/
+lean_lib TlogOracle where
+  roots := #[`TlogOracle.Sha2, `TlogOracle.Protocol, `TlogOracle.SelfTest]
