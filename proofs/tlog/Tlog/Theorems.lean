@@ -3,6 +3,7 @@ import Tlog.Structure
 import Tlog.U64
 import Tlog.Proofs.Main
 import Tlog.Proofs.Rfc
+import Tlog.Proofs.Nodes
 
 /-!
 # Headline theorems
@@ -236,15 +237,15 @@ right-truncation of the node `[lo, min(lo + BIT_CEIL(hi - lo), n))`. -/
 
 theorem isNode_valid (n lo hi : Nat) (h : IsNode n lo hi) :
     Valid lo hi ∧ lo < hi ∧ hi ≤ n := by
-  sorry
+  exact isNode_valid' n lo hi h
 
 theorem isNode_iff (n lo hi : Nat) (hv : Valid lo hi) (hlt : lo < hi) (hn : hi ≤ n) :
     IsNode n lo hi ↔ (IsPow2 (hi - lo) ∨ hi = n) := by
-  sorry
+  exact isNode_iff' n lo hi hv hlt hn
 
 theorem isNode_fringe (n lo hi : Nat) (hv : Valid lo hi) (hlt : lo < hi) (hn : hi ≤ n) :
     IsNode n lo (min (lo + bitCeil (hi - lo)) n) := by
-  sorry
+  exact isNode_fringe' n lo hi hv hlt hn
 
 /-! ## Theorem 9 (optional): the `u64` bridge
 
