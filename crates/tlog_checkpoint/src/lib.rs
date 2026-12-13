@@ -155,7 +155,10 @@ impl<R: BufRead> Iterator for StrictLines<'_, R> {
             // There's two ways the buf ends. Either it's NEWLINE+EOF, or EOF.
             // If it's NEWLINE+EOF, we will report that as a separate line.
             // That new line can be interpreted by caller functions.
-            let ended = self.buf.fill_buf().unwrap().is_empty();
+            let ended = match self.buf.fill_buf() {
+                Ok(buf) => buf.is_empty(),
+                Err(e) => return Some(Err(e)),
+            };
             let ends_with_newline = s.ends_with('\n');
             let ends_with_newline_eof = ended && ends_with_newline;
 
@@ -285,7 +288,9 @@ impl CheckpointText {
         reader: &mut R,
         strict: bool,
     ) -> Result<Self, MalformedCheckpointTextError> {
-        let mut reader = reader.take(MAX_CHECKPOINT_TEXT_SIZE as u64);
+        // Allow one extra byte to distinguish real EOF from a truncated
+        // checkpoint whose size limit lands exactly on a newline.
+        let mut reader = reader.take(MAX_CHECKPOINT_TEXT_SIZE as u64 + 1);
         let mut lines: Box<dyn Iterator<Item = Result<String, std::io::Error>>> = if strict {
             Box::new(StrictLines::new(&mut reader))
         } else {
@@ -312,19 +317,13 @@ impl CheckpointText {
 
             next_line = lines.next();
         }
-        // last line is not empty
-        if next_line.is_none() && strict {
-            return Err(MalformedCheckpointTextError);
-        }
-        if let Some(line) = next_line {
-            match line {
-                Ok(line) => {
-                    if line != "\n" && strict {
-                        return Err(MalformedCheckpointTextError);
-                    }
-                }
-                Err(_) => return Err(MalformedCheckpointTextError),
-            }
+        drop(lines);
+        match next_line {
+            // A non-strict reader consumes the separator after the text.
+            Some(Ok(line)) if !strict && line.is_empty() => {}
+            Some(Ok(line)) if strict && line == "\n" && reader.limit() != 0 => {}
+            None if !strict && reader.limit() != 0 => {}
+            _ => return Err(MalformedCheckpointTextError),
         }
 
         let Ok(n) = n_str.parse::<u64>() else {
@@ -497,11 +496,17 @@ pub fn open_checkpoint(
 }
 
 /// A transparency log tree with a timestamp.
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct TreeWithTimestamp {
     size: u64,
     hash: Hash,
     time: UnixTimestampMillis,
+}
+
+impl Default for TreeWithTimestamp {
+    fn default() -> Self {
+        Self::new(0, tlog_core::EMPTY_HASH, 0)
+    }
 }
 
 impl TreeWithTimestamp {
@@ -561,16 +566,15 @@ impl TreeWithTimestamp {
         let mut signers = signers.to_vec();
         signers.shuffle(rng);
 
-        // Construct the checkpoint with no extension lines
+        // The origin also serves as a key name in a grease signature.
         let checkpoint_text = CheckpointText::new(origin, self.size, self.hash, extensions)?;
+        let grease_sigs = gen_grease_signatures(origin, rng)?;
 
         // Sign the checkpoint with the given signers
         let sigs = signers
             .iter()
             .map(|s| s.sign(self.time, &checkpoint_text))
             .collect::<Result<Vec<_>, NoteError>>()?;
-        // Generate some fake signatures as grease
-        let grease_sigs = gen_grease_signatures(origin, rng);
 
         // Make a new signed note from the checkpoint text and sigs and serialize it
         let signed_note = Note::new(&checkpoint_text.to_bytes(), &[grease_sigs, sigs].concat())?;
@@ -581,7 +585,10 @@ impl TreeWithTimestamp {
 /// Produces unverifiable but otherwise correct signatures.
 /// Clients MUST ignore unknown signatures, and including some "grease" ones
 /// ensures they do.
-fn gen_grease_signatures(origin: &str, rng: &mut impl Rng) -> Vec<NoteSignature> {
+fn gen_grease_signatures(
+    origin: &str,
+    rng: &mut impl Rng,
+) -> Result<Vec<NoteSignature>, NoteError> {
     let mut g1 = vec![0u8; 5 + rng.random_range(0..100)];
     rng.fill(&mut g1[..]);
 
@@ -601,8 +608,7 @@ fn gen_grease_signatures(origin: &str, rng: &mut impl Rng) -> Vec<NoteSignature>
                 signature = BASE64_STANDARD.encode(&g1)
             )
             .as_bytes(),
-        )
-        .unwrap(),
+        )?,
         NoteSignature::from_bytes(
             format!(
                 "— {name} {signature}",
@@ -610,13 +616,12 @@ fn gen_grease_signatures(origin: &str, rng: &mut impl Rng) -> Vec<NoteSignature>
                 signature = BASE64_STANDARD.encode(&g2)
             )
             .as_bytes(),
-        )
-        .unwrap(),
+        )?,
     ];
 
     signatures.shuffle(rng);
 
-    signatures
+    Ok(signatures)
 }
 
 #[cfg(test)]
@@ -624,8 +629,6 @@ mod tests {
     use super::*;
     use tlog_core::record_hash;
 
-    #[cfg(feature = "sha384")]
-    #[test]
     fn test_parse_checkpoint_sha384() {
         let c = CheckpointText::new(
             "example.com/origin",
@@ -649,10 +652,12 @@ mod tests {
         );
     }
 
-    // The expected root hashes below are SHA-256 values.
-    #[cfg(not(feature = "sha384"))]
     #[test]
     fn test_parse_checkpoint() {
+        // The core feature can also be enabled through another dependency.
+        if tlog_core::HASH_SIZE == 48 {
+            return test_parse_checkpoint_sha384();
+        }
         let c = CheckpointText::new(
             "example.com/origin",
             123,
@@ -738,6 +743,49 @@ mod tests {
             assert!(c.is_ok());
             assert!(text.starts_with(&c.unwrap().to_bytes()));
         }
+    }
+
+    #[test]
+    fn default_tree_is_empty() {
+        let tree = TreeWithTimestamp::default();
+        assert_eq!(tree.size(), 0);
+        assert_eq!(*tree.hash(), tlog_core::EMPTY_HASH);
+        assert_eq!(tree.time(), 0);
+    }
+
+    #[test]
+    fn invalid_grease_key_name_returns_error() {
+        let tree = TreeWithTimestamp::default();
+        assert!(matches!(
+            tree.sign("log+test", &[], &[], &mut rand::rng()),
+            Err(CheckpointError::Note(NoteError::InvalidKeyName))
+        ));
+    }
+
+    #[test]
+    fn checkpoint_size_limit() {
+        let mut bytes = CheckpointText::new("log", 0, tlog_core::EMPTY_HASH, &[])
+            .unwrap()
+            .to_bytes();
+        bytes.resize(MAX_CHECKPOINT_TEXT_SIZE - 1, b'a');
+        bytes.push(b'\n');
+        assert_eq!(
+            CheckpointText::from_bytes(&bytes).unwrap().to_bytes(),
+            bytes
+        );
+        bytes.extend_from_slice(b"\nrest");
+        let mut reader = bytes.as_slice();
+        let parsed = CheckpointText::from_reader(&mut reader, false).unwrap();
+        assert_eq!(parsed.to_bytes(), &bytes[..MAX_CHECKPOINT_TEXT_SIZE]);
+        assert_eq!(reader, b"rest");
+        bytes.truncate(MAX_CHECKPOINT_TEXT_SIZE);
+        bytes.extend_from_slice(b"more\n");
+        for strict in [true, false] {
+            assert!(CheckpointText::from_reader(&mut bytes.as_slice(), strict).is_err());
+        }
+        bytes.truncate(MAX_CHECKPOINT_TEXT_SIZE - 1);
+        bytes.extend_from_slice(b"a\n");
+        assert!(CheckpointText::from_bytes(&bytes).is_err());
     }
 
     #[test]

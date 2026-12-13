@@ -310,7 +310,12 @@ pub(crate) async fn create_log(
     //     if name != "dev1" {
     //         <check if log exists>
     //     }
-    if lock.get(CHECKPOINT_KEY).await.is_ok() {
+    if lock
+        .get_optional(CHECKPOINT_KEY)
+        .await
+        .map_err(|e| anyhow!("failed to check for checkpoint in lock backend: {e}"))?
+        .is_some()
+    {
         return Err(CreateError::LogExists);
     }
     if object
@@ -391,13 +396,21 @@ impl SequenceState {
 
         // Load the checkpoint from the object storage backend, verify it, and compare it to the
         // DO storage checkpoint.
-        let sth = object
-            .fetch(CHECKPOINT_KEY)
-            .await?
-            .ok_or(anyhow!("no checkpoint in object storage"))?;
+        let sth = match object.fetch(CHECKPOINT_KEY).await? {
+            Some(sth) => sth,
+            // Creation commits to DO storage before publishing to R2. Only
+            // the verified empty tree can be restored without staged tiles.
+            None if c.size() == 0 && *c.hash() == tlog_core::EMPTY_HASH => {
+                object
+                    .upload(CHECKPOINT_KEY, stored_checkpoint.clone(), &OPTS_CHECKPOINT)
+                    .await?;
+                stored_checkpoint.clone()
+            }
+            None => bail!("no checkpoint in object storage"),
+        };
         debug!(
             "{name}: Loaded checkpoint from object storage; checkpoint={}",
-            std::str::from_utf8(&stored_checkpoint)?
+            std::str::from_utf8(&sth)?
         );
         let (c1, _) = tlog_checkpoint::open_checkpoint(
             config.origin.as_str(),
@@ -2253,6 +2266,57 @@ mod tests {
             log.sequence().unwrap();
             log.check(i + 1).unwrap();
         }
+    }
+
+    #[test]
+    fn retry_initial_checkpoint_upload() {
+        let config = TestLog::new().config;
+        let object = TestObjectBackend::new();
+        let lock = TestLockBackend::new();
+        *object.mode.borrow_mut() = StorageMode::Break {
+            prefix: CHECKPOINT_KEY,
+            persist: false,
+        };
+        assert!(matches!(
+            block_on(create_log(&config, &object, &lock)),
+            Err(CreateError::Other(_))
+        ));
+        let original = block_on(lock.get(CHECKPOINT_KEY)).unwrap();
+        assert!(matches!(
+            block_on(create_log(&config, &object, &lock)),
+            Err(CreateError::LogExists)
+        ));
+        let load = || {
+            block_on(SequenceState::load::<StaticCTLogEntry>(
+                &config, &object, &lock,
+            ))
+        };
+        assert!(load().is_err());
+        *object.mode.borrow_mut() = StorageMode::Ok;
+        assert_eq!(load().unwrap().tree_size(), 0);
+        assert_eq!(
+            block_on(object.fetch(CHECKPOINT_KEY)).unwrap(),
+            Some(original)
+        );
+        let uploads = *object.uploads.borrow();
+        load().unwrap();
+        assert_eq!(*object.uploads.borrow(), uploads);
+    }
+
+    #[test]
+    fn missing_nonempty_checkpoint_still_fails() {
+        let mut log = TestLog::new();
+        log.add_certificate();
+        log.sequence().unwrap();
+        log.object.objects.borrow_mut().remove(CHECKPOINT_KEY);
+        let err = block_on(SequenceState::load::<StaticCTLogEntry>(
+            &log.config,
+            &log.object,
+            &log.lock,
+        ))
+        .unwrap_err();
+        assert_eq!(err.to_string(), "no checkpoint in object storage");
+        assert!(!log.object.objects.borrow().contains_key(CHECKPOINT_KEY));
     }
 
     #[test]
