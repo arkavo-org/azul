@@ -27,8 +27,6 @@ pub use tile::*;
 
 #[cfg(test)]
 mod tests {
-    // Some helpers are only used by the SHA-256 reference-vector tests.
-    #![cfg_attr(feature = "sha384", allow(dead_code, unused_imports))]
     use base64::prelude::*;
     use serde::{Deserialize, Deserializer};
     use std::fs::File;
@@ -97,9 +95,14 @@ mod tests {
     }
 
     // Uses real (SHA-256) Certificate Transparency log responses.
-    #[cfg(not(feature = "sha384"))]
     #[test]
     fn test_certificate_transparency() -> Result<(), TlogError> {
+        const OLD_ROOT: &str = "AuIZ5V6sDUj1vn3Y1K85oOaQ7y+FJJKtyRTl1edIKBQ=";
+        // Cargo can enable SHA-384 on tlog_core through another dependency.
+        if tlog_core::HASH_SIZE != 32 {
+            assert!(Hash::parse_hash(OLD_ROOT).is_err());
+            return Ok(());
+        }
         let root: CtTree = http_get("http://ct.googleapis.com/logs/argon2020/ct/v1/get-sth");
 
         let leaf: CtEntries = http_get(
@@ -123,7 +126,7 @@ mod tests {
         );
         let tp: CtConsistencyProof = http_get(&url);
 
-        let oh = Hash::parse_hash("AuIZ5V6sDUj1vn3Y1K85oOaQ7y+FJJKtyRTl1edIKBQ=")?;
+        let oh = Hash::parse_hash(OLD_ROOT)?;
         verify_consistency_proof(&tp.consistency, root.size, root.hash, 3_654_490, oh)?;
 
         Ok(())

@@ -137,14 +137,15 @@ impl Tile {
     ///
     /// # Panics
     ///
-    /// Panics if `h = 0`.
+    /// Panics if `h` is outside `1..=30`.
     #[must_use]
     pub fn new_tiles(h: u8, old_tree_size: u64, new_tree_size: u64) -> Vec<Self> {
+        assert!((1..=30).contains(&h), "invalid height {h}");
         let mut tiles = Vec::new();
         let mut l = 0;
-        while new_tree_size >> (h * l) > 0 {
-            let old_n = old_tree_size >> (h * l);
-            let new_n = new_tree_size >> (h * l);
+        // Shift one level at a time, including when the top tile ends at bit 64.
+        let (mut old_n, mut new_n) = (old_tree_size, new_tree_size);
+        while new_n > 0 {
             if old_n != new_n {
                 for n in (old_n >> h)..(new_n >> h) {
                     tiles.push(Self::new(h, l, n, 1 << h, None));
@@ -155,6 +156,8 @@ impl Tile {
                     tiles.push(Self::new(h, l, n, w, None));
                 }
             }
+            old_n >>= h;
+            new_n >>= h;
             l += 1;
         }
 
@@ -243,16 +246,15 @@ impl Tile {
     #[must_use]
     pub fn parent(&self, k: u8, n: u64) -> Option<Self> {
         let mut t = *self;
-        t.l += k;
+        t.l = t.l.checked_add(k)?;
+        let max = n.checked_shr(u32::from(t.l) * u32::from(t.h))?;
         t.n >>= k * t.h;
-        t.w = 1 << t.h;
-        let max = n >> (t.l * t.h);
-        if ((t.n << t.h) + u64::from(t.w)) >= max {
-            if (t.n << t.h) >= max {
-                return None;
-            }
-            t.w = u32::try_from(max - (t.n << t.h)).unwrap();
+        let width = 1_u64 << t.h;
+        let start = t.n.checked_mul(width)?;
+        if start >= max {
+            return None;
         }
+        t.w = u32::try_from((max - start).min(width)).unwrap();
         Some(t)
     }
 
@@ -660,6 +662,15 @@ impl HashReader for TileHashReader<'_> {
         // Authenticate the initial tiles against the tree hash.
         // They are arranged so that parents are authenticated before children.
         // First the tiles needed for the tree hash.
+        // Keep the read_tiles call above so recording readers can still
+        // report RecordedTilesOnly when planning an empty read.
+        if stx.is_empty() {
+            return if self.tree_hash == tlog_core::EMPTY_HASH {
+                Ok(Vec::new())
+            } else {
+                Err(TlogError::InconsistentTile)
+            };
+        }
         let mut th = tiles[stx_tile_order[stx.len() - 1]]
             .hash_at_index(&data[stx_tile_order[stx.len() - 1]], stx[stx.len() - 1])?;
         for i in (0..stx.len() - 1).rev() {
@@ -1141,6 +1152,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn first_append_with_empty_tile_reader() {
+        let tiles = PreloadedTlogTileReader(HashMap::new());
+        let reader = TileHashReader::new(0, tlog_core::EMPTY_HASH, &tiles);
+        assert_eq!(
+            stored_hashes(0, b"first", &reader).unwrap(),
+            vec![record_hash(b"first")]
+        );
+        assert!(matches!(
+            reader.read_hashes(&[0]),
+            Err(TlogError::IndexesNotInTree)
+        ));
+        assert!(matches!(
+            TileHashReader::new(0, Hash::default(), &tiles).read_hashes(&[]),
+            Err(TlogError::InconsistentTile)
+        ));
+        let recorder = TlogTileRecorder::default();
+        assert!(matches!(
+            TileHashReader::new(0, Hash::default(), &recorder).read_hashes(&[]),
+            Err(TlogError::RecordedTilesOnly)
+        ));
+    }
+
+    #[test]
+    fn tiles_at_top_of_u64_tree() {
+        let size = 1_u64 << 56;
+        let tiles = TlogTile::new_tiles(size - 1, size);
+        assert_eq!(tiles.len(), 8);
+        let top = TlogTile::new(7, 0, 1, None);
+        assert_eq!(tiles.last(), Some(&top));
+        assert_eq!(tiles[0].parent(7, size), Some(top));
+        assert_eq!(tiles[0].parent(8, size), None);
+        assert_eq!(top.parent(1, size), None);
+        assert_eq!(top.parent(u8::MAX, size), None);
+        assert_eq!(Tile::new_tiles(1, (1 << 63) - 1, 1 << 63).len(), 64);
     }
 
     #[test]
